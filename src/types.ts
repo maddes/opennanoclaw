@@ -14,7 +14,7 @@ export interface MountAllowlist {
   allowedRoots: AllowedRoot[];
   // Glob patterns for paths that should never be mounted (e.g., ".ssh", ".gnupg")
   blockedPatterns: string[];
-  // If true, non-main groups can only mount read-only regardless of config
+  // If true, non-main contexts can only mount read-only regardless of config
   nonMainReadOnly: boolean;
 }
 
@@ -33,7 +33,7 @@ export interface ContainerConfig {
   env?: Record<string, string>;
 }
 
-export interface RegisteredGroup {
+export interface RegisteredContext {
   name: string;
   folder: string;
   trigger: string;
@@ -47,7 +47,7 @@ export interface Session {
 
 export interface NewMessage {
   id: string;
-  chat_jid: string;
+  chat_id: string;
   sender: string;
   sender_name: string;
   content: string;
@@ -56,12 +56,12 @@ export interface NewMessage {
 
 export interface ScheduledTask {
   id: string;
-  group_folder: string;
-  chat_jid: string;
+  context_folder: string;
+  chat_id: string;
   prompt: string;
   schedule_type: 'cron' | 'interval' | 'once';
   schedule_value: string;
-  context_mode: 'group' | 'isolated';
+  context_mode: 'context' | 'isolated';
   next_run: string | null;
   last_run: string | null;
   last_result: string | null;

@@ -12,11 +12,11 @@ import {
   CONTAINER_MAX_OUTPUT_SIZE,
   CONTAINER_TIMEOUT,
   DATA_DIR,
-  GROUPS_DIR,
+  CONTEXTS_DIR,
 } from './config.js';
 import { logger } from './logger.js';
 import { validateAdditionalMounts } from './mount-security.js';
-import { RegisteredGroup } from './types.js';
+import { RegisteredContext } from './types.js';
 
 // Sentinel markers for robust output parsing (must match agent-runner)
 const OUTPUT_START_MARKER = '---NANOCLAW_OUTPUT_START---';
@@ -35,8 +35,8 @@ function getHomeDir(): string {
 export interface ContainerInput {
   prompt: string;
   sessionId?: string;
-  groupFolder: string;
-  chatJid: string;
+  contextFolder: string;
+  chatId: string;
   isMain: boolean;
   isScheduledTask?: boolean;
   provider?: string;
@@ -57,7 +57,7 @@ interface VolumeMount {
 }
 
 function buildVolumeMounts(
-  group: RegisteredGroup,
+  context: RegisteredContext,
   isMain: boolean,
 ): VolumeMount[] {
   const mounts: VolumeMount[] = [];
@@ -72,23 +72,23 @@ function buildVolumeMounts(
       readonly: false,
     });
 
-    // Main also gets its group folder as the working directory
+    // Main also gets its context folder as the working directory
     mounts.push({
-      hostPath: path.join(GROUPS_DIR, group.folder),
+      hostPath: path.join(CONTEXTS_DIR, context.folder),
       containerPath: '/workspace/group',
       readonly: false,
     });
   } else {
-    // Other groups only get their own folder
+    // Other contexts only get their own folder
     mounts.push({
-      hostPath: path.join(GROUPS_DIR, group.folder),
+      hostPath: path.join(CONTEXTS_DIR, context.folder),
       containerPath: '/workspace/group',
       readonly: false,
     });
 
     // Global memory directory (read-only for non-main)
     // Apple Container only supports directory mounts, not file mounts
-    const globalDir = path.join(GROUPS_DIR, 'global');
+    const globalDir = path.join(CONTEXTS_DIR, 'global');
     if (fs.existsSync(globalDir)) {
       mounts.push({
         hostPath: globalDir,
@@ -98,28 +98,28 @@ function buildVolumeMounts(
     }
   }
 
-  // Per-group Claude sessions directory (isolated from other groups)
-  // Each group gets their own .claude/ to prevent cross-group session access
-  const groupSessionsDir = path.join(
+  // Per-context sessions directory (isolated from other contexts)
+  // Each context gets their own .claude/ to prevent cross-context session access
+  const contextSessionsDir = path.join(
     DATA_DIR,
     'sessions',
-    group.folder,
+    context.folder,
     '.claude',
   );
-  fs.mkdirSync(groupSessionsDir, { recursive: true });
+  fs.mkdirSync(contextSessionsDir, { recursive: true });
   mounts.push({
-    hostPath: groupSessionsDir,
+    hostPath: contextSessionsDir,
     containerPath: '/home/node/.claude',
     readonly: false,
   });
 
-  // Per-group IPC namespace: each group gets its own IPC directory
-  // This prevents cross-group privilege escalation via IPC
-  const groupIpcDir = path.join(DATA_DIR, 'ipc', group.folder);
-  fs.mkdirSync(path.join(groupIpcDir, 'messages'), { recursive: true });
-  fs.mkdirSync(path.join(groupIpcDir, 'tasks'), { recursive: true });
+  // Per-context IPC namespace: each context gets its own IPC directory
+  // This prevents cross-context privilege escalation via IPC
+  const contextIpcDir = path.join(DATA_DIR, 'ipc', context.folder);
+  fs.mkdirSync(path.join(contextIpcDir, 'messages'), { recursive: true });
+  fs.mkdirSync(path.join(contextIpcDir, 'tasks'), { recursive: true });
   mounts.push({
-    hostPath: groupIpcDir,
+    hostPath: contextIpcDir,
     containerPath: '/workspace/ipc',
     readonly: false,
   });
@@ -160,10 +160,10 @@ function buildVolumeMounts(
   }
 
   // Additional mounts validated against external allowlist (tamper-proof from containers)
-  if (group.containerConfig?.additionalMounts) {
+  if (context.containerConfig?.additionalMounts) {
     const validatedMounts = validateAdditionalMounts(
-      group.containerConfig.additionalMounts,
-      group.name,
+      context.containerConfig.additionalMounts,
+      context.name,
       isMain,
     );
     mounts.push(...validatedMounts);
@@ -196,22 +196,22 @@ function buildContainerArgs(
 }
 
 export async function runContainerAgent(
-  group: RegisteredGroup,
+  context: RegisteredContext,
   input: ContainerInput,
 ): Promise<ContainerOutput> {
   const startTime = Date.now();
 
-  const groupDir = path.join(GROUPS_DIR, group.folder);
-  fs.mkdirSync(groupDir, { recursive: true });
+  const contextDir = path.join(CONTEXTS_DIR, context.folder);
+  fs.mkdirSync(contextDir, { recursive: true });
 
-  const mounts = buildVolumeMounts(group, input.isMain);
-  const safeName = group.folder.replace(/[^a-zA-Z0-9-]/g, '-');
+  const mounts = buildVolumeMounts(context, input.isMain);
+  const safeName = context.folder.replace(/[^a-zA-Z0-9-]/g, '-');
   const containerName = `nanoclaw-${safeName}-${Date.now()}`;
   const containerArgs = buildContainerArgs(mounts, containerName);
 
   logger.debug(
     {
-      group: group.name,
+      context: context.name,
       containerName,
       mounts: mounts.map(
         (m) =>
@@ -224,7 +224,7 @@ export async function runContainerAgent(
 
   logger.info(
     {
-      group: group.name,
+      context: context.name,
       containerName,
       mountCount: mounts.length,
       isMain: input.isMain,
@@ -232,7 +232,7 @@ export async function runContainerAgent(
     'Spawning container agent',
   );
 
-  const logsDir = path.join(GROUPS_DIR, group.folder, 'logs');
+  const logsDir = path.join(CONTEXTS_DIR, context.folder, 'logs');
   fs.mkdirSync(logsDir, { recursive: true });
 
   return new Promise((resolve) => {
@@ -256,7 +256,7 @@ export async function runContainerAgent(
         stdout += chunk.slice(0, remaining);
         stdoutTruncated = true;
         logger.warn(
-          { group: group.name, size: stdout.length },
+          { context: context.name, size: stdout.length },
           'Container stdout truncated due to size limit',
         );
       } else {
@@ -268,7 +268,7 @@ export async function runContainerAgent(
       const chunk = data.toString();
       const lines = chunk.trim().split('\n');
       for (const line of lines) {
-        if (line) logger.debug({ container: group.folder }, line);
+        if (line) logger.debug({ container: context.folder }, line);
       }
       if (stderrTruncated) return;
       const remaining = CONTAINER_MAX_OUTPUT_SIZE - stderr.length;
@@ -276,7 +276,7 @@ export async function runContainerAgent(
         stderr += chunk.slice(0, remaining);
         stderrTruncated = true;
         logger.warn(
-          { group: group.name, size: stderr.length },
+          { context: context.name, size: stderr.length },
           'Container stderr truncated due to size limit',
         );
       } else {
@@ -289,20 +289,20 @@ export async function runContainerAgent(
     const timeout = setTimeout(() => {
       timedOut = true;
       logger.error(
-        { group: group.name, containerName },
+        { context: context.name, containerName },
         'Container timeout, stopping gracefully',
       );
       // Graceful stop: sends SIGTERM, waits, then SIGKILL — lets --rm fire
       exec(`container stop ${containerName}`, { timeout: 15000 }, (err) => {
         if (err) {
           logger.warn(
-            { group: group.name, containerName, err },
+            { context: context.name, containerName, err },
             'Graceful stop failed, force killing',
           );
           container.kill('SIGKILL');
         }
       });
-    }, group.containerConfig?.timeout || CONTAINER_TIMEOUT);
+    }, context.containerConfig?.timeout || CONTAINER_TIMEOUT);
 
     container.on('close', (code) => {
       clearTimeout(timeout);
@@ -316,7 +316,7 @@ export async function runContainerAgent(
           [
             `=== Container Run Log (TIMEOUT) ===`,
             `Timestamp: ${new Date().toISOString()}`,
-            `Group: ${group.name}`,
+            `Context: ${context.name}`,
             `Container: ${containerName}`,
             `Duration: ${duration}ms`,
             `Exit Code: ${code}`,
@@ -324,14 +324,14 @@ export async function runContainerAgent(
         );
 
         logger.error(
-          { group: group.name, containerName, duration, code },
+          { context: context.name, containerName, duration, code },
           'Container timed out',
         );
 
         resolve({
           status: 'error',
           result: null,
-          error: `Container timed out after ${group.containerConfig?.timeout || CONTAINER_TIMEOUT}ms`,
+          error: `Container timed out after ${context.containerConfig?.timeout || CONTAINER_TIMEOUT}ms`,
         });
         return;
       }
@@ -344,7 +344,7 @@ export async function runContainerAgent(
       const logLines = [
         `=== Container Run Log ===`,
         `Timestamp: ${new Date().toISOString()}`,
-        `Group: ${group.name}`,
+        `Context: ${context.name}`,
         `IsMain: ${input.isMain}`,
         `Duration: ${duration}ms`,
         `Exit Code: ${code}`,
@@ -403,7 +403,7 @@ export async function runContainerAgent(
       if (code !== 0) {
         logger.error(
           {
-            group: group.name,
+            context: context.name,
             code,
             duration,
             stderr: stderr.slice(-500),
@@ -440,7 +440,7 @@ export async function runContainerAgent(
 
         logger.info(
           {
-            group: group.name,
+            context: context.name,
             duration,
             status: output.status,
             hasResult: !!output.result,
@@ -452,7 +452,7 @@ export async function runContainerAgent(
       } catch (err) {
         logger.error(
           {
-            group: group.name,
+            context: context.name,
             stdout: stdout.slice(-500),
             error: err,
           },
@@ -470,7 +470,7 @@ export async function runContainerAgent(
     container.on('error', (err) => {
       clearTimeout(timeout);
       logger.error(
-        { group: group.name, containerName, error: err },
+        { context: context.name, containerName, error: err },
         'Container spawn error',
       );
       resolve({
@@ -483,11 +483,11 @@ export async function runContainerAgent(
 }
 
 export function writeTasksSnapshot(
-  groupFolder: string,
+  contextFolder: string,
   isMain: boolean,
   tasks: Array<{
     id: string;
-    groupFolder: string;
+    contextFolder: string;
     prompt: string;
     schedule_type: string;
     schedule_value: string;
@@ -495,49 +495,49 @@ export function writeTasksSnapshot(
     next_run: string | null;
   }>,
 ): void {
-  // Write filtered tasks to the group's IPC directory
-  const groupIpcDir = path.join(DATA_DIR, 'ipc', groupFolder);
-  fs.mkdirSync(groupIpcDir, { recursive: true });
+  // Write filtered tasks to the context's IPC directory
+  const contextIpcDir = path.join(DATA_DIR, 'ipc', contextFolder);
+  fs.mkdirSync(contextIpcDir, { recursive: true });
 
   // Main sees all tasks, others only see their own
   const filteredTasks = isMain
     ? tasks
-    : tasks.filter((t) => t.groupFolder === groupFolder);
+    : tasks.filter((t) => t.contextFolder === contextFolder);
 
-  const tasksFile = path.join(groupIpcDir, 'current_tasks.json');
+  const tasksFile = path.join(contextIpcDir, 'current_tasks.json');
   fs.writeFileSync(tasksFile, JSON.stringify(filteredTasks, null, 2));
 }
 
-export interface AvailableGroup {
-  jid: string;
+export interface AvailableContext {
+  id: string;
   name: string;
   lastActivity: string;
   isRegistered: boolean;
 }
 
 /**
- * Write available groups snapshot for the container to read.
- * Only main group can see all available groups (for activation).
- * Non-main groups only see their own registration status.
+ * Write available contexts snapshot for the container to read.
+ * Only main context can see all available contexts (for activation).
+ * Non-main contexts only see their own registration status.
  */
-export function writeGroupsSnapshot(
-  groupFolder: string,
+export function writeContextsSnapshot(
+  contextFolder: string,
   isMain: boolean,
-  groups: AvailableGroup[],
-  registeredJids: Set<string>,
+  contexts: AvailableContext[],
+  registeredIds: Set<string>,
 ): void {
-  const groupIpcDir = path.join(DATA_DIR, 'ipc', groupFolder);
-  fs.mkdirSync(groupIpcDir, { recursive: true });
+  const contextIpcDir = path.join(DATA_DIR, 'ipc', contextFolder);
+  fs.mkdirSync(contextIpcDir, { recursive: true });
 
-  // Main sees all groups; others see nothing (they can't activate groups)
-  const visibleGroups = isMain ? groups : [];
+  // Main sees all contexts; others see nothing (they can't activate contexts)
+  const visibleContexts = isMain ? contexts : [];
 
-  const groupsFile = path.join(groupIpcDir, 'available_groups.json');
+  const contextsFile = path.join(contextIpcDir, 'available_contexts.json');
   fs.writeFileSync(
-    groupsFile,
+    contextsFile,
     JSON.stringify(
       {
-        groups: visibleGroups,
+        contexts: visibleContexts,
         lastSync: new Date().toISOString(),
       },
       null,

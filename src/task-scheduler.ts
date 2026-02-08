@@ -4,8 +4,8 @@ import path from 'path';
 
 import {
   DATA_DIR,
-  GROUPS_DIR,
-  MAIN_GROUP_FOLDER,
+  CONTEXTS_DIR,
+  MAIN_CONTEXT_FOLDER,
   SCHEDULER_POLL_INTERVAL,
   TIMEZONE,
 } from './config.js';
@@ -18,11 +18,11 @@ import {
   updateTaskAfterRun,
 } from './db.js';
 import { logger } from './logger.js';
-import { RegisteredGroup, ScheduledTask } from './types.js';
+import { RegisteredContext, ScheduledTask } from './types.js';
 
 export interface SchedulerDependencies {
-  sendMessage: (jid: string, text: string) => Promise<void>;
-  registeredGroups: () => Record<string, RegisteredGroup>;
+  sendMessage: (chatId: string, text: string) => Promise<void>;
+  registeredContexts: () => Record<string, RegisteredContext>;
   getSessions: () => Record<string, string>;
 }
 
@@ -31,23 +31,23 @@ async function runTask(
   deps: SchedulerDependencies,
 ): Promise<void> {
   const startTime = Date.now();
-  const groupDir = path.join(GROUPS_DIR, task.group_folder);
+  const groupDir = path.join(CONTEXTS_DIR, task.context_folder);
   fs.mkdirSync(groupDir, { recursive: true });
 
   logger.info(
-    { taskId: task.id, group: task.group_folder },
+    { taskId: task.id, group: task.context_folder },
     'Running scheduled task',
   );
 
-  const groups = deps.registeredGroups();
-  const group = Object.values(groups).find(
-    (g) => g.folder === task.group_folder,
+  const contexts = deps.registeredContexts();
+  const context = Object.values(contexts).find(
+    (c) => c.folder === task.context_folder,
   );
 
-  if (!group) {
+  if (!context) {
     logger.error(
-      { taskId: task.id, groupFolder: task.group_folder },
-      'Group not found for task',
+      { taskId: task.id, contextFolder: task.context_folder },
+      'Context not found for task',
     );
     logTaskRun({
       task_id: task.id,
@@ -55,20 +55,20 @@ async function runTask(
       duration_ms: Date.now() - startTime,
       status: 'error',
       result: null,
-      error: `Group not found: ${task.group_folder}`,
+      error: `Context not found: ${task.context_folder}`,
     });
     return;
   }
 
   // Update tasks snapshot for container to read (filtered by group)
-  const isMain = task.group_folder === MAIN_GROUP_FOLDER;
+  const isMain = task.context_folder === MAIN_CONTEXT_FOLDER;
   const tasks = getAllTasks();
   writeTasksSnapshot(
-    task.group_folder,
+    task.context_folder,
     isMain,
     tasks.map((t) => ({
       id: t.id,
-      groupFolder: t.group_folder,
+      contextFolder: t.context_folder,
       prompt: t.prompt,
       schedule_type: t.schedule_type,
       schedule_value: t.schedule_value,
@@ -83,14 +83,14 @@ async function runTask(
   // For group context mode, use the group's current session
   const sessions = deps.getSessions();
   const sessionId =
-    task.context_mode === 'group' ? sessions[task.group_folder] : undefined;
+    task.context_mode === "context" ? sessions[task.context_folder] : undefined;
 
   try {
-    const output = await runContainerAgent(group, {
+    const output = await runContainerAgent(context, {
       prompt: task.prompt,
       sessionId,
-      groupFolder: task.group_folder,
-      chatJid: task.chat_jid,
+      contextFolder: task.context_folder,
+      chatId: task.chat_id,
       isMain,
       isScheduledTask: true,
     });
