@@ -14,7 +14,7 @@ export function initDatabase(): void {
   db = new Database(dbPath);
   db.exec(`
     CREATE TABLE IF NOT EXISTS chats (
-      jid TEXT PRIMARY KEY,
+      chat_id TEXT PRIMARY KEY,
       name TEXT,
       last_message_time TEXT
     );
@@ -27,23 +27,24 @@ export function initDatabase(): void {
       timestamp TEXT,
       is_from_me INTEGER,
       PRIMARY KEY (id, chat_id),
-      FOREIGN KEY (chat_id) REFERENCES chats(jid)
+      FOREIGN KEY (chat_id) REFERENCES chats(chat_id)
     );
     CREATE INDEX IF NOT EXISTS idx_timestamp ON messages(timestamp);
 
-    CREATE TABLE IF NOT EXISTS scheduled_tasks (
-      id TEXT PRIMARY KEY,
-      context_folder TEXT NOT NULL,
-      chat_id TEXT NOT NULL,
-      prompt TEXT NOT NULL,
-      schedule_type TEXT NOT NULL,
-      schedule_value TEXT NOT NULL,
-      next_run TEXT,
-      last_run TEXT,
-      last_result TEXT,
-      status TEXT DEFAULT 'active',
-      created_at TEXT NOT NULL
-    );
+  CREATE TABLE IF NOT EXISTS scheduled_tasks (
+    id TEXT PRIMARY KEY,
+    context_folder TEXT NOT NULL,
+    session_key TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    schedule_type TEXT NOT NULL,
+    schedule_value TEXT NOT NULL,
+    next_run TEXT,
+    last_run TEXT,
+    last_result TEXT,
+    status TEXT DEFAULT 'active',
+    created_at TEXT NOT NULL
+  );
     CREATE INDEX IF NOT EXISTS idx_next_run ON scheduled_tasks(next_run);
     CREATE INDEX IF NOT EXISTS idx_status ON scheduled_tasks(status);
 
@@ -75,6 +76,13 @@ export function initDatabase(): void {
   } catch {
     /* column already exists */
   }
+
+  // Add session_key column if it doesn't exist (migration for existing DBs)
+  try {
+    db.exec(`ALTER TABLE scheduled_tasks ADD COLUMN session_key TEXT`);
+  } catch {
+    /* column already exists */
+  }
 }
 
 /**
@@ -90,18 +98,18 @@ export function storeChatMetadata(
     // Update with name, preserving existing timestamp if newer
     db.prepare(
       `
-      INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)
-      ON CONFLICT(jid) DO UPDATE SET
-        name = excluded.name,
-        last_message_time = MAX(last_message_time, excluded.last_message_time)
-    `,
+      INSERT INTO chats (chat_id, name, last_message_time) VALUES (?, ?, ?)
+      ON CONFLICT(chat_id) DO UPDATE SET
+      name = excluded.name,
+      last_message_time = MAX(last_message_time, excluded.last_message_time)
+      `,
     ).run(chatId, name, timestamp);
   } else {
     // Update timestamp only, preserve existing name if any
     db.prepare(
       `
-      INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)
-      ON CONFLICT(jid) DO UPDATE SET
+      INSERT INTO chats (chat_id, name, last_message_time) VALUES (?, ?, ?)
+      ON CONFLICT(chat_id) DO UPDATE SET
         last_message_time = MAX(last_message_time, excluded.last_message_time)
     `,
     ).run(chatId, chatId, timestamp);
@@ -117,13 +125,13 @@ export function updateChatName(chatId: string, name: string): void {
   db.prepare(
     `
     INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)
-    ON CONFLICT(jid) DO UPDATE SET name = excluded.name
+    ON CONFLICT(chat_id) DO UPDATE SET name = excluded.name
   `,
   ).run(chatId, name, new Date().toISOString());
 }
 
 export interface ChatInfo {
-  jid: string;
+  chat_id: string;
   name: string;
   last_message_time: string;
 }
@@ -135,7 +143,7 @@ export function getAllChats(): ChatInfo[] {
   return db
     .prepare(
       `
-    SELECT jid, name, last_message_time
+    SELECT chat_id, name, last_message_time
     FROM chats
     ORDER BY last_message_time DESC
   `,
@@ -149,7 +157,9 @@ export function getAllChats(): ChatInfo[] {
 export function getLastContextSync(): string | null {
   // Store sync time in a special chat entry
   const row = db
-    .prepare(`SELECT last_message_time FROM chats WHERE jid = '__group_sync__'`)
+    .prepare(
+      `SELECT last_message_time FROM chats WHERE chat_id = '__group_sync__'`,
+    )
     .get() as { last_message_time: string } | undefined;
   return row?.last_message_time || null;
 }
@@ -195,13 +205,14 @@ export function storeMessage(
 }
 
 export function getNewMessages(
-  jids: string[],
+  chat_ids: string[],
   lastTimestamp: string,
   botPrefix: string,
 ): { messages: NewMessage[]; newTimestamp: string } {
-  if (jids.length === 0) return { messages: [], newTimestamp: lastTimestamp };
+  if (chat_ids.length === 0)
+    return { messages: [], newTimestamp: lastTimestamp };
 
-  const placeholders = jids.map(() => '?').join(',');
+  const placeholders = chat_ids.map(() => '?').join(',');
   // Filter out bot's own messages by checking content prefix (not is_from_me, since user shares the account)
   const sql = `
     SELECT id, chat_id, sender, sender_name, content, timestamp
@@ -212,7 +223,7 @@ export function getNewMessages(
 
   const rows = db
     .prepare(sql)
-    .all(lastTimestamp, ...jids, `${botPrefix}:%`) as NewMessage[];
+    .all(lastTimestamp, ...chat_ids, `${botPrefix}:%`) as NewMessage[];
 
   let newTimestamp = lastTimestamp;
   for (const row of rows) {
@@ -244,12 +255,13 @@ export function createTask(
 ): void {
   db.prepare(
     `
-    INSERT INTO scheduled_tasks (id, context_folder, chat_id, prompt, schedule_type, schedule_value, context_mode, next_run, status, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `,
+    INSERT INTO scheduled_tasks (id, context_folder, session_key, chat_id, prompt, schedule_type, schedule_value, context_mode, next_run, status, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `,
   ).run(
     task.id,
     task.context_folder,
+    task.session_key,
     task.chat_id,
     task.prompt,
     task.schedule_type,

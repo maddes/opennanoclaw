@@ -36,6 +36,7 @@ export interface MessageEvent {
   isDM: boolean;
   timestamp: string;
   mentionsBot: boolean;
+  platform: 'discord';
 }
 
 export class DiscordAdapter {
@@ -53,7 +54,7 @@ export class DiscordAdapter {
         GatewayIntentBits.MessageContent,
         GatewayIntentBits.DirectMessages,
       ],
-      partials: [Partials.Channel],
+      partials: [Partials.Channel, Partials.Message],
     });
   }
 
@@ -64,6 +65,12 @@ export class DiscordAdapter {
           { username: this.client.user?.tag },
           'Discord client ready',
         );
+
+        // Register all existing guilds and channels
+        this.client.guilds.cache.forEach((guild) => {
+          this.autoRegisterGuildChannels(guild);
+        });
+
         resolve();
       });
 
@@ -89,6 +96,15 @@ export class DiscordAdapter {
       if (message.author.id === this.client.user?.id) return;
       if (message.author.bot) return;
 
+      logger.debug(
+        {
+          channelId: message.channel.id,
+          author: message.author.username,
+          content: message.content.substring(0, 50),
+        },
+        'Received message',
+      );
+
       const event = this.convertToMessageEvent(message);
       if (this.messageHandler) {
         await this.messageHandler(event);
@@ -97,11 +113,20 @@ export class DiscordAdapter {
   }
 
   private autoRegisterGuildChannels(guild: Guild): void {
-    guild.channels.cache
-      .filter((ch) => ch.isTextBased() && !ch.isDMBased())
-      .forEach((channel) => {
-        this.autoRegisterChannel(channel);
-      });
+    logger.info(
+      { guildName: guild.name, guildId: guild.id },
+      'Registering guild channels',
+    );
+
+    const textChannels = guild.channels.cache.filter(
+      (ch) => ch.isTextBased() && !ch.isDMBased(),
+    );
+
+    logger.info({ channelCount: textChannels.size }, 'Found text channels');
+
+    textChannels.forEach((channel) => {
+      this.autoRegisterChannel(channel);
+    });
   }
 
   private autoRegisterChannel(channel: Channel): void {
@@ -135,6 +160,7 @@ export class DiscordAdapter {
     const channel = message.channel;
     const guild = message.guild;
     const isDM = channel.isDMBased();
+    const isThread = channel.isThread();
 
     const mentionsBot = message.mentions.has(this.client.user?.id || '');
 
@@ -143,13 +169,21 @@ export class DiscordAdapter {
       content: message.content,
       authorId: message.author.id,
       authorName: message.author.displayName || message.author.username,
-      channelId: channel.id,
-      channelName: channel.isTextBased() && !isDM ? channel.name : 'DM',
+      channelId: isThread && channel.parentId ? channel.parentId : channel.id,
+      channelName:
+        channel.isTextBased() && !isDM
+          ? isThread && channel.parent
+            ? channel.parent.name
+            : channel.name
+          : 'DM',
       guildId: guild?.id,
       guildName: guild?.name,
+      threadId: isThread ? channel.id : undefined,
+      threadName: isThread ? channel.name : undefined,
       isDM,
       timestamp: message.createdAt.toISOString(),
       mentionsBot,
+      platform: 'discord',
     };
   }
 

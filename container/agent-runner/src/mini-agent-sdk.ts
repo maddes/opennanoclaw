@@ -56,8 +56,7 @@ export type HookCallback = (
   context: any,
 ) => Promise<Record<string, any>>;
 
-const SESSIONS_DIR =
-  process.env.SESSIONS_DIR || '/home/node/.claude/projects/nanoclaw';
+const SESSIONS_DIR = process.env.SESSIONS_DIR || '/home/node/.sessions';
 
 function getSessionPath(sessionId: string): string {
   return path.join(SESSIONS_DIR, `${sessionId}.json`);
@@ -376,6 +375,13 @@ class OpenAIProvider extends LLMProvider {
       tool_choice: tools ? 'auto' : undefined,
       temperature: options.temperature ?? 0.7,
     });
+
+    if (!response.choices || response.choices.length === 0) {
+      throw new Error(
+        `LLM API returned no choices. Response: ${JSON.stringify(response)}`,
+      );
+    }
+
     const choice = response.choices[0];
     const message = choice.message;
     if (message.content) {
@@ -408,7 +414,16 @@ class OpenCodeZenProvider extends OpenAIProvider {
   constructor(apiKey?: string) {
     super(
       apiKey || process.env.OPENCODE_ZEN_API_KEY,
-      'https://api.opencode.ai/v1',
+      'https://opencode.ai/zen/v1',
+    );
+  }
+}
+
+class NvidiaProvider extends OpenAIProvider {
+  constructor(apiKey?: string) {
+    super(
+      apiKey || process.env.NVIDIA_API_KEY,
+      'https://integrate.api.nvidia.com/v1',
     );
   }
 }
@@ -463,6 +478,8 @@ export async function* query(
     provider = new OpenRouterProvider(options.apiKey);
   } else if (providerType === 'opcodezen' || providerType === 'opencodezen') {
     provider = new OpenCodeZenProvider(options.apiKey);
+  } else if (providerType === 'nvidia') {
+    provider = new NvidiaProvider(options.apiKey);
   } else {
     throw new Error(`Unsupported provider: ${providerType}`);
   }
@@ -598,6 +615,8 @@ export async function* query(
     messages,
     createdAt: new Date().toISOString(),
     lastAccessed: new Date().toISOString(),
+    contextFolder: options.cwd?.replace('/workspace/', '') || 'unknown',
+    chatId: options.chatId,
   });
   if (options.hooks?.PreCompact) {
     const transcriptPath = path.join(SESSIONS_DIR, `${sessionId}.json`);

@@ -401,6 +401,190 @@ Use available_groups.json to find the JID for a group. The folder name should be
           };
         },
       ),
+
+      tool(
+        'peek_session',
+        `Read conversation history from another session. Use this when the user asks about something discussed in a different conversation/context.
+
+This allows you to "peek" into other sessions to recall previous discussions, just like a person remembering conversations with different people.
+
+Examples:
+- User asks "What did we discuss in the general channel?" → peek into that session
+- User refers to something from another chat → peek to get context
+- User asks "What did I ask you to remember yesterday?" → peek recent sessions`,
+        {
+          session_id: z
+            .string()
+            .describe(
+              'The session ID to peek into (e.g., "sess_1739012345678_abc123"). Ask the user which session/context if unclear.',
+            ),
+          limit: z
+            .number()
+            .optional()
+            .default(50)
+            .describe('Maximum number of messages to read (default: 50)'),
+        },
+        async (args) => {
+          const SESSIONS_DIR = '/home/node/.sessions';
+          const sessionPath = path.join(
+            SESSIONS_DIR,
+            `${args.session_id}.json`,
+          );
+
+          if (!fs.existsSync(sessionPath)) {
+            // Try to list available sessions
+            try {
+              const sessions = fs
+                .readdirSync(SESSIONS_DIR)
+                .filter((f) => f.endsWith('.json'))
+                .map((f) => f.replace('.json', ''))
+                .slice(0, 20);
+
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: `Session "${args.session_id}" not found.\n\nAvailable sessions:\n${sessions.join('\n')}`,
+                  },
+                ],
+                isError: true,
+              };
+            } catch {
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: `Session "${args.session_id}" not found and could not list available sessions.`,
+                  },
+                ],
+                isError: true,
+              };
+            }
+          }
+
+          try {
+            const session = JSON.parse(fs.readFileSync(sessionPath, 'utf-8'));
+            const messages = (session.messages || [])
+              .slice(-args.limit)
+              .map((m: any) => {
+                const role = m.role || 'unknown';
+                const content =
+                  typeof m.content === 'string'
+                    ? m.content
+                    : JSON.stringify(m.content);
+                return `[${role}]: ${content.slice(0, 500)}${content.length > 500 ? '...' : ''}`;
+              })
+              .join('\n\n');
+
+            const summary = session.summary || 'No summary available';
+
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `Session: ${args.session_id}\nSummary: ${summary}\n\nRecent messages:\n${messages || 'No messages found'}`,
+                },
+              ],
+            };
+          } catch (err) {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `Error reading session: ${err instanceof Error ? err.message : String(err)}`,
+                },
+              ],
+              isError: true,
+            };
+          }
+        },
+      ),
+
+      tool(
+        'list_sessions',
+        'List all available sessions that can be peeked into. Shows session IDs and summaries to help identify which session to peek.',
+        {
+          limit: z
+            .number()
+            .optional()
+            .default(50)
+            .describe('Maximum number of sessions to list (default: 50)'),
+        },
+        async (args) => {
+          const SESSIONS_DIR = '/home/node/.sessions';
+
+          try {
+            if (!fs.existsSync(SESSIONS_DIR)) {
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: 'No sessions directory found.',
+                  },
+                ],
+              };
+            }
+
+            const files = fs
+              .readdirSync(SESSIONS_DIR)
+              .filter((f) => f.endsWith('.json'))
+              .sort((a, b) => {
+                const statA = fs.statSync(path.join(SESSIONS_DIR, a));
+                const statB = fs.statSync(path.join(SESSIONS_DIR, b));
+                return statB.mtime.getTime() - statA.mtime.getTime();
+              })
+              .slice(0, args.limit);
+
+            if (files.length === 0) {
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: 'No sessions found.',
+                  },
+                ],
+              };
+            }
+
+            const sessions = files.map((file) => {
+              const sessionId = file.replace('.json', '');
+              try {
+                const sessionPath = path.join(SESSIONS_DIR, file);
+                const session = JSON.parse(
+                  fs.readFileSync(sessionPath, 'utf-8'),
+                );
+                const summary = session.summary || 'No summary';
+                const lastAccessed = session.lastAccessed || 'Unknown';
+                const messageCount = (session.messages || []).length;
+                const context = session.contextFolder || 'unknown';
+                const chat = session.chatId || 'unknown';
+                return `- ${sessionId}: ${summary.slice(0, 60)} [${context}] (${messageCount} msgs, last: ${lastAccessed.slice(0, 10)})`;
+              } catch {
+                return `- ${sessionId}: (error reading session)`;
+              }
+            });
+
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `Available sessions (${files.length}):\n\n${sessions.join('\n')}\n\nUse peek_session to read a specific session.`,
+                },
+              ],
+            };
+          } catch (err) {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `Error listing sessions: ${err instanceof Error ? err.message : String(err)}`,
+                },
+              ],
+              isError: true,
+            };
+          }
+        },
+      ),
     ],
   });
 }

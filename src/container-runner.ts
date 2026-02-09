@@ -41,6 +41,7 @@ export interface ContainerInput {
   isScheduledTask?: boolean;
   provider?: string;
   model?: string;
+  sessionKey?: string;
 }
 
 export interface ContainerOutput {
@@ -98,18 +99,14 @@ function buildVolumeMounts(
     }
   }
 
-  // Per-context sessions directory (isolated from other contexts)
-  // Each context gets their own .claude/ to prevent cross-context session access
-  const contextSessionsDir = path.join(
-    DATA_DIR,
-    'sessions',
-    context.folder,
-    '.claude',
-  );
-  fs.mkdirSync(contextSessionsDir, { recursive: true });
+  // Shared sessions directory - all contexts share the same session storage
+  // This enables the "single person, multiple conversations" model where
+  // the agent can access all conversation history across different sessions
+  const sharedSessionsDir = path.join(DATA_DIR, 'sessions', '.shared');
+  fs.mkdirSync(sharedSessionsDir, { recursive: true });
   mounts.push({
-    hostPath: contextSessionsDir,
-    containerPath: '/home/node/.claude',
+    hostPath: sharedSessionsDir,
+    containerPath: '/home/node/.sessions',
     readonly: false,
   });
 
@@ -137,6 +134,7 @@ function buildVolumeMounts(
       'OPENAI_API_KEY',
       'OPENROUTER_API_KEY',
       'OPENCODE_ZEN_API_KEY',
+      'NVIDIA_API_KEY',
       'AI_PROVIDER',
       'AI_MODEL',
     ];
@@ -353,49 +351,15 @@ export async function runContainerAgent(
         ``,
       ];
 
-      if (isVerbose) {
-        logLines.push(
-          `=== Input ===`,
-          JSON.stringify(input, null, 2),
-          ``,
-          `=== Container Args ===`,
-          containerArgs.join(' '),
-          ``,
-          `=== Mounts ===`,
-          mounts
-            .map(
-              (m) =>
-                `${m.hostPath} -> ${m.containerPath}${m.readonly ? ' (ro)' : ''}`,
-            )
-            .join('\n'),
-          ``,
-          `=== Stderr${stderrTruncated ? ' (TRUNCATED)' : ''} ===`,
-          stderr,
-          ``,
-          `=== Stdout${stdoutTruncated ? ' (TRUNCATED)' : ''} ===`,
-          stdout,
-        );
-      } else {
-        logLines.push(
-          `=== Input Summary ===`,
-          `Prompt length: ${input.prompt.length} chars`,
-          `Session ID: ${input.sessionId || 'new'}`,
-          ``,
-          `=== Mounts ===`,
-          mounts
-            .map((m) => `${m.containerPath}${m.readonly ? ' (ro)' : ''}`)
-            .join('\n'),
-          ``,
-        );
+      // Always capture full stdout for debugging session issues
+      logLines.push(`=== Full Stdout ===`, stdout, ``);
 
-        if (code !== 0) {
-          logLines.push(
-            `=== Stderr (last 500 chars) ===`,
-            stderr.slice(-500),
-            ``,
-          );
-        }
-      }
+      // Always include stderr for debugging
+      logLines.push(
+        `=== Stderr (last 1000 chars) ===`,
+        stderr.slice(-1000),
+        ``,
+      );
 
       fs.writeFileSync(logFile, logLines.join('\n'));
       logger.debug({ logFile, verbose: isVerbose }, 'Container log written');
@@ -436,6 +400,11 @@ export async function runContainerAgent(
           jsonLine = lines[lines.length - 1];
         }
 
+        logger.debug(
+          { jsonLine: jsonLine.substring(0, 200) },
+          'Parsing container output',
+        );
+
         const output: ContainerOutput = JSON.parse(jsonLine);
 
         logger.info(
@@ -444,6 +413,9 @@ export async function runContainerAgent(
             duration,
             status: output.status,
             hasResult: !!output.result,
+            newSessionId: output.newSessionId,
+            hasNewSessionId: !!output.newSessionId,
+            fullOutput: JSON.stringify(output).substring(0, 200),
           },
           'Container completed',
         );

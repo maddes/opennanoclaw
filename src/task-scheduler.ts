@@ -18,7 +18,7 @@ import {
   updateTaskAfterRun,
 } from './db.js';
 import { logger } from './logger.js';
-import { RegisteredContext, ScheduledTask } from './types.js';
+import { RegisteredContext, ScheduledTask, buildSessionKey } from './types.js';
 
 export interface SchedulerDependencies {
   sendMessage: (chatId: string, text: string) => Promise<void>;
@@ -80,10 +80,10 @@ async function runTask(
   let result: string | null = null;
   let error: string | null = null;
 
-  // For group context mode, use the group's current session
+  // For context mode, use the hierarchical session key
   const sessions = deps.getSessions();
   const sessionId =
-    task.context_mode === "context" ? sessions[task.context_folder] : undefined;
+    task.context_mode === 'context' ? sessions[task.session_key] : undefined;
 
   try {
     const output = await runContainerAgent(context, {

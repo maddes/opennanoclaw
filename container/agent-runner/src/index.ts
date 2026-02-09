@@ -12,8 +12,8 @@ import { createIpcMcp } from './ipc-mcp.js';
 interface ContainerInput {
   prompt: string;
   sessionId?: string;
-  groupFolder: string;
-  chatJid: string;
+  contextFolder: string;
+  chatId: string;
   isMain: boolean;
   isScheduledTask?: boolean;
   provider?: string;
@@ -227,7 +227,7 @@ async function main(): Promise<void> {
   try {
     const stdinData = await readStdin();
     input = JSON.parse(stdinData);
-    log(`Received input for group: ${input.groupFolder}`);
+    log(`Received input for group: ${input.contextFolder}`);
   } catch (err) {
     writeOutput({
       status: 'error',
@@ -238,8 +238,8 @@ async function main(): Promise<void> {
   }
 
   const ipcMcp = createIpcMcp({
-    chatJid: input.chatJid,
-    groupFolder: input.groupFolder,
+    chatId: input.chatId,
+    contextFolder: input.contextFolder,
     isMain: input.isMain,
   });
 
@@ -261,6 +261,9 @@ async function main(): Promise<void> {
       `Starting agent with provider: ${provider}${model ? `, model: ${model}` : ''}...`,
     );
 
+    log(`Starting query with resume session: ${input.sessionId || 'none'}`);
+
+    let messageCount = 0;
     for await (const message of query({
       prompt,
       options: {
@@ -268,6 +271,8 @@ async function main(): Promise<void> {
         resume: input.sessionId,
         provider,
         model,
+        chatId: input.chatId,
+        contextFolder: input.contextFolder,
         allowedTools: [
           'Bash',
           'Read',
@@ -290,17 +295,30 @@ async function main(): Promise<void> {
         },
       },
     })) {
-      if (message.type === 'system' && message.subtype === 'init') {
-        newSessionId = message.session_id;
-        log(`Session initialized: ${newSessionId}`);
+      messageCount++;
+      const msgAny = message as any;
+      log(
+        `[MSG ${messageCount}] type=${message.type}, subtype=${msgAny.subtype || 'none'}, hasSessionId=${!!msgAny.session_id}`,
+      );
+
+      if (message.type === 'system' && msgAny.subtype === 'init') {
+        if (msgAny.session_id) {
+          newSessionId = msgAny.session_id;
+          log(`✓ Session initialized: ${newSessionId}`);
+        } else {
+          log(`⚠ Ignoring init message without session_id`);
+        }
       }
 
       if ('result' in message && message.result) {
         result = message.result as string;
+        log(`✓ Got result: ${result?.substring(0, 50)}...`);
       }
     }
 
-    log('Agent completed successfully');
+    log(
+      `Agent completed. Total messages: ${messageCount}, newSessionId=${newSessionId || 'UNDEFINED'}, hasResult=${!!result}`,
+    );
     writeOutput({
       status: 'success',
       result,
