@@ -96,13 +96,13 @@ export class DiscordAdapter {
       if (message.author.id === this.client.user?.id) return;
       if (message.author.bot) return;
 
-      logger.debug(
+      logger.info(
         {
           channelId: message.channel.id,
           author: message.author.username,
           content: message.content.substring(0, 50),
         },
-        'Received message',
+        'Received Discord message',
       );
 
       const event = this.convertToMessageEvent(message);

@@ -140,28 +140,34 @@ async function shouldLLMReply(
   lastMessages: NewMessage[],
   assistantName: string,
 ): Promise<boolean> {
-  const isMainContext =
-    event.channelName === 'general' || event.channelName === 'main';
+  // Hard triggers - clear user intent
+  if (event.mentionsBot) {
+    logger.debug('Responding: mentioned');
+    return true;
+  }
+  if (event.isDM) {
+    logger.debug('Responding: DM');
+    return true;
+  }
 
-  // Always respond in main channels
-  if (isMainContext) return true;
-
-  // Always respond when mentioned
-  if (event.mentionsBot) return true;
-
-  // Always respond in DMs
-  if (event.isDM) return true;
-
-  // Use cheap LLM for decision
+  // Use separate decision model (non-reasoning, simple output)
   const decisionProvider = process.env.DECISION_PROVIDER || 'nvidia';
   const decisionModel =
-    process.env.DECISION_MODEL || 'nvidia/llama-3.1-nemotron-nano-4b-v1.1';
+    process.env.DECISION_MODEL || 'meta/llama-3.1-8b-instruct';
   const decisionApiKey =
     process.env.DECISION_API_KEY || process.env.NVIDIA_API_KEY;
 
+  logger.debug(
+    {
+      provider: decisionProvider,
+      model: decisionModel,
+    },
+    'Checking LLM decision',
+  );
+
   if (!decisionApiKey) {
-    logger.warn('No decision API key configured, defaulting to heuristics');
-    return simpleHeuristicDecision(event.content);
+    logger.warn('No decision API key configured, skipping message');
+    return false;
   }
 
   try {
@@ -174,86 +180,42 @@ async function shouldLLMReply(
           : 'https://api.openai.com/v1',
     });
 
-    // Build conversation context
-    const recentContext = lastMessages
-      .slice(-3)
-      .map((m) => `${m.sender_name}: ${m.content}`)
-      .join('\n');
+    const prompt = `You are ${assistantName}, a Discord bot.
 
-    const prompt = `You are ${assistantName}, an AI assistant in a Discord channel.
+Message: "${event.content}"
 
-Recent conversation context:
-${recentContext || '(No previous messages)'}
+Should you respond? Answer YES or NO only.
 
-New message from ${event.authorName}: "${event.content}"
+YES if:
+- Someone says "${assistantName}"
+- Someone asks you a question
+- Someone invites you to respond
 
-Should you respond to this message? Consider:
-- Is the user asking a question?
-- Is the user requesting help or information?
-- Is this a technical or work-related topic?
-- Would your input be valuable?
-- Is this casual chat that doesn't require a response?
-- Is the user addressing you or asking for your opinion?
-
-Respond with only "YES" or "NO".`;
+NO if:
+- Random chat not directed at you
+- Someone tells you not to respond`;
 
     const response = await client.chat.completions.create({
       model: decisionModel,
       messages: [{ role: 'user', content: prompt }],
-      max_tokens: 10,
-      temperature: 0.1,
+      max_tokens: 5,
+      temperature: 0,
     });
 
-    const decision =
-      response.choices[0]?.message?.content?.toUpperCase().trim() || 'NO';
-    const shouldReply = decision.includes('YES');
+    const content = response.choices[0]?.message?.content || 'NO';
+    const decision = content.toUpperCase().trim();
+    const shouldReply = decision.startsWith('YES');
 
-    logger.debug(
-      { shouldReply, decision: decision.substring(0, 50) },
-      'LLM reply decision',
-    );
+    logger.debug({ shouldReply, decision, content }, 'LLM reply decision');
 
     return shouldReply;
   } catch (err) {
-    logger.warn({ err }, 'LLM decision failed, falling back to heuristics');
-    return simpleHeuristicDecision(event.content);
+    logger.warn(
+      { err, errorMessage: err instanceof Error ? err.message : String(err) },
+      'LLM decision failed, skipping message',
+    );
+    return false;
   }
-}
-
-/**
- * Simple heuristic fallback when LLM is unavailable
- */
-function simpleHeuristicDecision(content: string): boolean {
-  const lower = content.toLowerCase().trim();
-
-  // Respond to questions
-  if (lower.endsWith('?')) return true;
-
-  // Respond to requests for help
-  const helpKeywords = [
-    'help',
-    'what',
-    'how',
-    'why',
-    'can you',
-    'could you',
-    'please',
-  ];
-  if (helpKeywords.some((kw) => lower.includes(kw))) return true;
-
-  // Respond to technical terms
-  const techKeywords = [
-    'code',
-    'error',
-    'bug',
-    'fix',
-    'implement',
-    'deploy',
-    'config',
-  ];
-  if (techKeywords.some((kw) => lower.includes(kw))) return true;
-
-  return false;
 }
 
 async function processMessage(
@@ -261,6 +223,11 @@ async function processMessage(
   discord: DiscordAdapter,
   event: MessageEvent,
 ): Promise<void> {
+  logger.debug(
+    { chatId: msg.chat_id, content: msg.content.substring(0, 50) },
+    'Processing message',
+  );
+
   const context = registeredContexts[msg.chat_id];
   if (!context) {
     logger.debug(
@@ -280,6 +247,15 @@ async function processMessage(
       msg.chat_id,
       sinceTimestamp,
       ASSISTANT_NAME,
+    );
+
+    logger.info(
+      {
+        chatId: msg.chat_id,
+        missedMessageCount: missedMessages.length,
+        sinceTimestamp,
+      },
+      'Checking smart reply',
     );
 
     // Check if we should smart-reply
